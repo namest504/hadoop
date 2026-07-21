@@ -23,6 +23,7 @@ import org.apache.hadoop.metrics2.MetricsRecordBuilder;
 import org.apache.hadoop.metrics2.MetricsSource;
 import org.apache.hadoop.metrics2.MetricsSystem;
 import org.apache.hadoop.metrics2.impl.MetricsSystemImpl;
+import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.test.MetricsAsserts;
 import org.apache.hadoop.yarn.api.records.ApplicationAttemptId;
 import org.apache.hadoop.yarn.api.records.ApplicationId;
@@ -63,6 +64,7 @@ import static org.apache.hadoop.yarn.server.resourcemanager.scheduler.ResourceMe
 import static org.apache.hadoop.yarn.server.resourcemanager.scheduler.ResourceMetricsChecker.ResourceMetricsKey.RESERVED_CONTAINERS;
 import static org.apache.hadoop.yarn.server.resourcemanager.scheduler.ResourceMetricsChecker.ResourceMetricsKey.RESERVED_MB;
 import static org.apache.hadoop.yarn.server.resourcemanager.scheduler.ResourceMetricsChecker.ResourceMetricsKey.RESERVED_V_CORES;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -81,6 +83,7 @@ public class TestQueueMetrics {
   private static final int GB = 1024; // MB
   private static final String USER = "alice";
   private static final String USER_2 = "dodo";
+  private static final String YARN11966_QUEUE = "yarn11966";
   private static final Configuration conf = new Configuration();
   private MetricsSystem ms;
 
@@ -760,6 +763,80 @@ public class TestQueueMetrics {
           "QueueMetrics for alterMetrics shoudn't be null");
     } finally {
       ms.shutdown();
+    }
+  }
+
+  /**
+   * Names registered by other tests survive in the global
+   * {@link DefaultMetricsSystem} name registry, which
+   * {@code MetricsSystemImpl.shutdown()} does not clear. Drop the names this
+   * test owns so a stale entry cannot make it fail for the wrong reason.
+   */
+  private static void unregisterLeftovers(String... sourceNames) {
+    for (String sourceName : sourceNames) {
+      DefaultMetricsSystem.removeSourceName(sourceName);
+    }
+  }
+
+  @Test
+  public void testClearQueueMetricsUnregistersSources() {
+    String queueSourceName = "QueueMetrics,q0=" + YARN11966_QUEUE;
+    String userSourceName = queueSourceName + ",user=" + USER;
+    String partitionQueueSourceName =
+        "PartitionQueueMetrics,partition=,q0=" + YARN11966_QUEUE;
+    String partitionUserSourceName = partitionQueueSourceName + ",user=" + USER;
+
+    unregisterLeftovers(queueSourceName, userSourceName,
+        partitionQueueSourceName, partitionUserSourceName);
+
+    // start() flips monitoring to true, which is what makes duplicate source
+    // names throw instead of being silently uniquified. A metrics system that
+    // is merely constructed would let this test pass without the fix.
+    MetricsSystem localMs = new MetricsSystemImpl("yarn11966");
+    localMs.start();
+    boolean miniClusterMode = DefaultMetricsSystem.inMiniClusterMode();
+    DefaultMetricsSystem.setMiniClusterMode(false);
+
+    try {
+      QueueMetrics.clearQueueMetrics();
+
+      QueueMetrics metrics =
+          QueueMetrics.forQueue(localMs, YARN11966_QUEUE, null, true, conf);
+      metrics.getUserMetrics(USER);
+      QueueMetrics partitionMetrics =
+          metrics.getPartitionQueueMetrics(RMNodeLabelsManager.NO_LABEL);
+      partitionMetrics.getUserMetrics(USER);
+
+      assertNotNull(localMs.getSource(queueSourceName),
+          "queue source should be registered before clearing");
+      assertNotNull(localMs.getSource(partitionQueueSourceName),
+          "partition-queue source should be registered before clearing");
+
+      QueueMetrics.clearQueueMetrics();
+
+      assertNull(localMs.getSource(queueSourceName),
+          "clearQueueMetrics() must unregister the queue source");
+      assertNull(localMs.getSource(userSourceName),
+          "clearQueueMetrics() must unregister the user source");
+      assertNull(localMs.getSource(partitionQueueSourceName),
+          "clearQueueMetrics() must unregister the partition-queue source");
+      assertNull(localMs.getSource(partitionUserSourceName),
+          "clearQueueMetrics() must unregister the partition-user source");
+
+      // The RM does exactly this after reinitialize(): rebuild the same queues.
+      assertDoesNotThrow(() -> {
+        QueueMetrics reregistered =
+            QueueMetrics.forQueue(localMs, YARN11966_QUEUE, null, true, conf);
+        reregistered.getUserMetrics(USER);
+        reregistered.getPartitionQueueMetrics(RMNodeLabelsManager.NO_LABEL)
+            .getUserMetrics(USER);
+      }, "re-registering after clearQueueMetrics() must not throw");
+    } finally {
+      DefaultMetricsSystem.setMiniClusterMode(miniClusterMode);
+      QueueMetrics.clearQueueMetrics();
+      unregisterLeftovers(queueSourceName, userSourceName,
+          partitionQueueSourceName, partitionUserSourceName);
+      localMs.shutdown();
     }
   }
 
