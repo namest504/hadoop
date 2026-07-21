@@ -942,6 +942,45 @@ public class TestQueueMetrics {
   }
 
   @Test
+  public void testClearQueueMetricsUnregistersValidationModeSources() {
+    String partitionQueueSourceName =
+        "PartitionQueueMetrics,partition=,q0=" + YARN11966_QUEUE;
+
+    unregisterLeftovers("QueueMetrics,q0=" + YARN11966_QUEUE,
+        partitionQueueSourceName);
+
+    MetricsSystem localMs = new MetricsSystemImpl("yarn11966v");
+    localMs.start();
+    boolean miniClusterMode = DefaultMetricsSystem.inMiniClusterMode();
+    DefaultMetricsSystem.setMiniClusterMode(false);
+
+    Configuration validationConf = new Configuration();
+    QueueMetrics.setConfigurationValidation(validationConf, true);
+
+    try {
+      QueueMetrics.clearQueueMetrics();
+
+      QueueMetrics metrics = QueueMetrics.forQueue(localMs, YARN11966_QUEUE,
+          null, false, validationConf);
+      metrics.getPartitionQueueMetrics(RMNodeLabelsManager.NO_LABEL);
+
+      assertNotNull(localMs.getSource(partitionQueueSourceName),
+          "validation-mode partition-queue source should be registered");
+
+      QueueMetrics.clearQueueMetrics();
+
+      assertNull(localMs.getSource(partitionQueueSourceName),
+          "clearQueueMetrics() must release validation-mode sources too");
+    } finally {
+      DefaultMetricsSystem.setMiniClusterMode(miniClusterMode);
+      QueueMetrics.clearQueueMetrics();
+      unregisterLeftovers("QueueMetrics,q0=" + YARN11966_QUEUE,
+          partitionQueueSourceName);
+      localMs.shutdown();
+    }
+  }
+
+  @Test
   public void testMetricsInitializedOnRMInit() {
     YarnConfiguration conf = new YarnConfiguration();
     conf.setClass(YarnConfiguration.RM_SCHEDULER,

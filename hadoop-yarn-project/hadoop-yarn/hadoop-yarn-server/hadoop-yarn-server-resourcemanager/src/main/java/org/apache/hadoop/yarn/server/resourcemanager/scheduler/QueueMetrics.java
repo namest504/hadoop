@@ -21,6 +21,8 @@ package org.apache.hadoop.yarn.server.resourcemanager.scheduler;
 import static org.apache.hadoop.metrics2.lib.Interns.info;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
@@ -266,6 +268,12 @@ public class QueueMetrics implements MetricsSource {
       queueMetrics.unregisterSources();
     }
     QUEUE_METRICS.clear();
+    synchronized (UNCACHED_METRICS) {
+      for (QueueMetrics queueMetrics : UNCACHED_METRICS) {
+        queueMetrics.unregisterSources();
+      }
+      UNCACHED_METRICS.clear();
+    }
   }
 
   /**
@@ -338,6 +346,14 @@ public class QueueMetrics implements MetricsSource {
    */
   private static final Map<String, QueueMetrics> QUEUE_METRICS =
       new ConcurrentHashMap<>();
+
+  /**
+   * Instances registered with the metrics system but deliberately kept out of
+   * {@link #QUEUE_METRICS}, currently only in configuration-validation mode.
+   * Tracked separately so their sources can still be released on clear.
+   */
+  private static final Collection<QueueMetrics> UNCACHED_METRICS =
+      Collections.synchronizedList(new ArrayList<QueueMetrics>());
 
   /**
    * Returns the metrics cache to help prevent re-registrations.
@@ -430,7 +446,9 @@ public class QueueMetrics implements MetricsSource {
           "Metrics for queue: " + this.queueName,
           queueMetrics.tag(PARTITION_INFO, partitionJMXStr).tag(QUEUE_INFO,
               this.queueName));
-      if (!isConfigurationValidationSet(conf)) {
+      if (isConfigurationValidationSet(conf)) {
+        UNCACHED_METRICS.add(queueMetrics);
+      } else {
         getQueueMetrics().put(metricName, queueMetrics);
       }
       registerPartitionMetricsCreation(metricName);
