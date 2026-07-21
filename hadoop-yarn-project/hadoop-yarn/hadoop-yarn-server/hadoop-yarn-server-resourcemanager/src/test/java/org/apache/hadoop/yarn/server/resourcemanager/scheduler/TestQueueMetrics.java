@@ -894,6 +894,54 @@ public class TestQueueMetrics {
   }
 
   @Test
+  public void testClearQueueMetricsUnregistersPartitionSource() {
+    // getPartitionMetrics() is only reached for a queue named "root", so this
+    // source name cannot be made unique to this test. Other tests in the same
+    // JVM may have left it in the global name registry.
+    String rootQueueSourceName = "QueueMetrics,q0=root";
+    String partitionQueueSourceName = "PartitionQueueMetrics,partition=,q0=root";
+    String partitionSourceName = "PartitionQueueMetrics,partition=";
+
+    unregisterLeftovers(rootQueueSourceName, partitionQueueSourceName,
+        partitionSourceName);
+
+    MetricsSystem localMs = new MetricsSystemImpl("yarn11966p");
+    localMs.start();
+    boolean miniClusterMode = DefaultMetricsSystem.inMiniClusterMode();
+    DefaultMetricsSystem.setMiniClusterMode(false);
+
+    try {
+      QueueMetrics.clearQueueMetrics();
+
+      QueueMetrics metrics =
+          QueueMetrics.forQueue(localMs, "root", null, false, conf);
+      metrics.setAvailableResourcesToQueue(RMNodeLabelsManager.NO_LABEL,
+          Resources.createResource(1024, 1));
+
+      assertNotNull(localMs.getSource(partitionSourceName),
+          "partition source should be registered before clearing");
+
+      QueueMetrics.clearQueueMetrics();
+
+      assertNull(localMs.getSource(partitionSourceName),
+          "clearQueueMetrics() must unregister the partition source");
+
+      assertDoesNotThrow(() -> {
+        QueueMetrics reregistered =
+            QueueMetrics.forQueue(localMs, "root", null, false, conf);
+        reregistered.setAvailableResourcesToQueue(RMNodeLabelsManager.NO_LABEL,
+            Resources.createResource(1024, 1));
+      }, "re-registering the partition source must not throw");
+    } finally {
+      DefaultMetricsSystem.setMiniClusterMode(miniClusterMode);
+      QueueMetrics.clearQueueMetrics();
+      unregisterLeftovers(rootQueueSourceName, partitionQueueSourceName,
+          partitionSourceName);
+      localMs.shutdown();
+    }
+  }
+
+  @Test
   public void testMetricsInitializedOnRMInit() {
     YarnConfiguration conf = new YarnConfiguration();
     conf.setClass(YarnConfiguration.RM_SCHEDULER,
