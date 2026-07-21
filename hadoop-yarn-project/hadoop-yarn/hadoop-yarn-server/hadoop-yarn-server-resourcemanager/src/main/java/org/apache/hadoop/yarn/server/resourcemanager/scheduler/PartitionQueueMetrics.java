@@ -81,11 +81,10 @@ public class PartitionQueueMetrics extends QueueMetrics {
       String userSourceName =
           pSourceName(partitionJMXStr).append(qSourceName(queueName))
               .append(",user=").append(userName).toString();
-      metricsSystem.register(userSourceName,
+      registerSource(metricsSystem, userSourceName,
           "Metrics for user '" + userName + "' in queue '" + queueName + "'",
           ((PartitionQueueMetrics) metrics.tag(PARTITION_INFO, partitionJMXStr)
               .tag(QUEUE_INFO, queueName)).tag(USER_INFO, userName));
-      metrics.setRegisteredSourceName(userSourceName);
     }
     return metrics;
   }

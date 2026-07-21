@@ -31,6 +31,7 @@ import org.apache.hadoop.yarn.conf.YarnConfiguration;
 import org.apache.hadoop.yarn.server.resourcemanager.MockRM;
 import org.apache.hadoop.yarn.server.resourcemanager.nodelabels.RMNodeLabelsManager;
 import org.apache.hadoop.yarn.server.resourcemanager.rmapp.RMAppState;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.fair.FSQueueMetrics;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.fifo.FifoScheduler;
 import org.apache.hadoop.yarn.server.utils.BuilderUtils;
 import org.apache.hadoop.yarn.util.resource.Resources;
@@ -84,6 +85,7 @@ public class TestQueueMetrics {
   private static final String USER = "alice";
   private static final String USER_2 = "dodo";
   private static final String YARN11966_QUEUE = "yarn11966";
+  private static final String YARN11966_FS_QUEUE = "yarn11966fs";
   private static final Configuration conf = new Configuration();
   private MetricsSystem ms;
 
@@ -836,6 +838,57 @@ public class TestQueueMetrics {
       QueueMetrics.clearQueueMetrics();
       unregisterLeftovers(queueSourceName, userSourceName,
           partitionQueueSourceName, partitionUserSourceName);
+      localMs.shutdown();
+    }
+  }
+
+  /**
+   * Covers the production Fair Scheduler registration path
+   * ({@link FSQueueMetrics#forQueue(MetricsSystem, String, Queue, boolean,
+   * Configuration)}, used by every {@code FSQueue} and by
+   * {@code FairScheduler}'s root queue), which the plan behind 677a33f0e07
+   * left untracked. Without routing this site through
+   * {@code QueueMetrics#registerSource},
+   * {@link QueueMetrics#clearQueueMetrics()} does not release its source
+   * and a subsequent RM reinitialize throws MetricsException on
+   * re-registration.
+   */
+  @Test
+  public void testClearQueueMetricsUnregistersFSQueueMetricsSource() {
+    String queueSourceName = "QueueMetrics,q0=" + YARN11966_FS_QUEUE;
+
+    unregisterLeftovers(queueSourceName);
+
+    // start() flips monitoring to true, which is what makes duplicate source
+    // names throw instead of being silently uniquified. A metrics system that
+    // is merely constructed would let this test pass without the fix.
+    MetricsSystem localMs = new MetricsSystemImpl("yarn11966fs");
+    localMs.start();
+    boolean miniClusterMode = DefaultMetricsSystem.inMiniClusterMode();
+    DefaultMetricsSystem.setMiniClusterMode(false);
+
+    try {
+      QueueMetrics.clearQueueMetrics();
+
+      FSQueueMetrics.forQueue(localMs, YARN11966_FS_QUEUE, null, true, conf);
+
+      assertNotNull(localMs.getSource(queueSourceName),
+          "FSQueueMetrics queue source should be registered before clearing");
+
+      QueueMetrics.clearQueueMetrics();
+
+      assertNull(localMs.getSource(queueSourceName),
+          "clearQueueMetrics() must unregister the FSQueueMetrics source");
+
+      // FSQueue construction does exactly this after an RM reinitialize():
+      // rebuild the same queue and re-register its metrics source.
+      assertDoesNotThrow(() -> FSQueueMetrics.forQueue(localMs,
+          YARN11966_FS_QUEUE, null, true, conf),
+          "re-registering after clearQueueMetrics() must not throw");
+    } finally {
+      DefaultMetricsSystem.setMiniClusterMode(miniClusterMode);
+      QueueMetrics.clearQueueMetrics();
+      unregisterLeftovers(queueSourceName);
       localMs.shutdown();
     }
   }

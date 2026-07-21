@@ -150,7 +150,11 @@ public class QueueMetrics implements MetricsSource {
   /**
    * Name this instance was registered under in the metrics system, or null if
    * it was never registered. Tracked so {@link #clearQueueMetrics()} can
-   * release the source instead of leaking it.
+   * release the source instead of leaking it. This is the name requested at
+   * registration time, which matches the name the metrics system actually
+   * uses except when {@code DefaultMetricsSystem.newSourceName} uniquifies a
+   * duplicate - possible only under {@code miniClusterMode} or {@code dupOK},
+   * i.e. not on a running RM.
    */
   private String registeredSourceName;
 
@@ -269,12 +273,52 @@ public class QueueMetrics implements MetricsSource {
    *
    * @param sourceName the registered source name
    */
-  void setRegisteredSourceName(String sourceName) {
+  private void setRegisteredSourceName(String sourceName) {
     this.registeredSourceName = sourceName;
   }
 
   /**
+   * Registers a queue metrics source and records the name it was registered
+   * under, so {@link #clearQueueMetrics()} can release it again.
+   *
+   * Every registration of a QueueMetrics source must go through this method.
+   * A source registered directly against the metrics system is invisible to
+   * {@link #clearQueueMetrics()}, and the next registration of the same name
+   * after an RM reinitialize fails with a MetricsException.
+   *
+   * @param ms the metrics system to register with
+   * @param sourceName the source name to register under
+   * @param description the source description
+   * @param metrics the metrics instance to register
+   * @param <T> the concrete QueueMetrics type
+   * @return the registered instance
+   */
+  protected static <T extends QueueMetrics> T registerSource(MetricsSystem ms,
+      String sourceName, String description, T metrics) {
+    T registered = ms.register(sourceName, description, metrics);
+    ((QueueMetrics) registered).setRegisteredSourceName(sourceName);
+    return registered;
+  }
+
+  /**
    * Releases this instance's source and those of its per-user children.
+   *
+   * Lock ordering: this method is {@code synchronized} on this instance and
+   * then calls {@code metricsSystem.unregisterSource}, which takes the
+   * {@code MetricsSystemImpl} monitor - instance lock first, then the
+   * metrics-system lock. The publisher thread takes the same two locks in
+   * the opposite order: {@code MetricsSystemImpl.sampleMetrics()} is
+   * {@code synchronized} and calls back into {@code source.getMetrics(...)}.
+   * This is deadlock-free only because {@link #getMetrics} is not
+   * {@code synchronized}; it must stay that way.
+   *
+   * {@code users.clear()} below drops this instance's references to its
+   * per-user children even though live queues may still hold references to
+   * those same objects. That is intentional: leaving the entries in
+   * {@code users} would hand callers metrics objects whose sources have
+   * been unregistered, so they would publish nowhere, silently and
+   * permanently. Clearing lets the next {@link #getUserMetrics} call
+   * register a live source instead.
    */
   private synchronized void unregisterSources() {
     if (users != null) {
@@ -315,9 +359,8 @@ public class QueueMetrics implements MetricsSource {
       // Register with the MetricsSystems
       if (ms != null) {
         String queueSourceName = sourceName(queueName).toString();
-        metrics = ms.register(queueSourceName,
+        metrics = registerSource(ms, queueSourceName,
             "Metrics for queue: " + queueName, metrics);
-        metrics.setRegisteredSourceName(queueSourceName);
       }
       getQueueMetrics().put(queueName, metrics);
     }
@@ -336,10 +379,9 @@ public class QueueMetrics implements MetricsSource {
       users.put(userName, metrics);
       String userSourceName =
           sourceName(queueName).append(",user=").append(userName).toString();
-      metricsSystem.register(userSourceName,
+      registerSource(metricsSystem, userSourceName,
           "Metrics for user '"+ userName +"' in queue '"+ queueName +"'",
           metrics.tag(QUEUE_INFO, queueName).tag(USER_INFO, userName));
-      metrics.setRegisteredSourceName(userSourceName);
     }
     return metrics;
   }
@@ -384,11 +426,10 @@ public class QueueMetrics implements MetricsSource {
       String partitionQueueSourceName =
           pSourceName(partitionJMXStr).append(qSourceName(this.queueName))
               .toString();
-      metricsSystem.register(partitionQueueSourceName,
+      registerSource(metricsSystem, partitionQueueSourceName,
           "Metrics for queue: " + this.queueName,
           queueMetrics.tag(PARTITION_INFO, partitionJMXStr).tag(QUEUE_INFO,
               this.queueName));
-      queueMetrics.setRegisteredSourceName(partitionQueueSourceName);
       if (!isConfigurationValidationSet(conf)) {
         getQueueMetrics().put(metricName, queueMetrics);
       }
@@ -450,11 +491,10 @@ public class QueueMetrics implements MetricsSource {
       // Register with the MetricsSystems
       if (metricsSystem != null) {
         String partitionSourceName = pSourceName(partitionJMXStr).toString();
-        metricsSystem.register(partitionSourceName,
+        registerSource(metricsSystem, partitionSourceName,
             "Metrics for partition: " + partitionJMXStr,
             (PartitionQueueMetrics) metrics.tag(PARTITION_INFO,
                 partitionJMXStr));
-        metrics.setRegisteredSourceName(partitionSourceName);
       }
       getQueueMetrics().put(metricName, metrics);
       registerPartitionMetricsCreation(metricName);

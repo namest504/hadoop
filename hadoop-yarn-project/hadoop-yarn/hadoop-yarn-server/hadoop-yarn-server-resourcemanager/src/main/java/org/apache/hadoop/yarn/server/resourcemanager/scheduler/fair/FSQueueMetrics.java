@@ -366,7 +366,7 @@ public class FSQueueMetrics extends QueueMetrics {
 
       // Register with the MetricsSystems
       if (ms != null) {
-        metrics = ms.register(
+        metrics = registerSource(ms,
             sourceName(queueName).toString(),
             "Metrics for queue: " + queueName, metrics);
       }

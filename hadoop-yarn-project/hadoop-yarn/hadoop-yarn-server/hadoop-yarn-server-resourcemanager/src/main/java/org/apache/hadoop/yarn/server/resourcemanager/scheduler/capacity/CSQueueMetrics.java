@@ -309,8 +309,8 @@ public class CSQueueMetrics extends QueueMetrics {
       // Register with the MetricsSystems
       if (ms != null) {
         metrics =
-            ms.register(sourceName(queueName).toString(), "Metrics for queue: "
-                + queueName, metrics);
+            registerSource(ms, sourceName(queueName).toString(),
+                "Metrics for queue: " + queueName, metrics);
       }
 
       if (!isConfigValidation) {
@@ -331,7 +331,7 @@ public class CSQueueMetrics extends QueueMetrics {
       metrics =
         new CSQueueMetrics(metricsSystem, queueName, null, false, conf);
       users.put(userName, metrics);
-      metricsSystem.register(
+      registerSource(metricsSystem,
           sourceName(queueName).append(",user=").append(userName).toString(),
           "Metrics for user '" + userName + "' in queue '" + queueName + "'",
           ((CSQueueMetrics) metrics.tag(QUEUE_INFO, queueName)).tag(USER_INFO,
