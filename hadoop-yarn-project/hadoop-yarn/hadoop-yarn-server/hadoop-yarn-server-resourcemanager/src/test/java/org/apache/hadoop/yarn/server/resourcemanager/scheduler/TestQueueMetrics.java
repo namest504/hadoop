@@ -31,6 +31,7 @@ import org.apache.hadoop.yarn.conf.YarnConfiguration;
 import org.apache.hadoop.yarn.server.resourcemanager.MockRM;
 import org.apache.hadoop.yarn.server.resourcemanager.nodelabels.RMNodeLabelsManager;
 import org.apache.hadoop.yarn.server.resourcemanager.rmapp.RMAppState;
+import org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.CSQueueMetrics;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.fair.FSQueueMetrics;
 import org.apache.hadoop.yarn.server.resourcemanager.scheduler.fifo.FifoScheduler;
 import org.apache.hadoop.yarn.server.utils.BuilderUtils;
@@ -971,12 +972,62 @@ public class TestQueueMetrics {
 
       assertNull(localMs.getSource(partitionQueueSourceName),
           "clearQueueMetrics() must release validation-mode sources too");
+
+      assertDoesNotThrow(() -> {
+        QueueMetrics again = QueueMetrics.forQueue(localMs, YARN11966_QUEUE,
+            null, false, validationConf);
+        again.getPartitionQueueMetrics(RMNodeLabelsManager.NO_LABEL);
+      }, "re-registering validation-mode sources after clear must not throw");
     } finally {
       DefaultMetricsSystem.setMiniClusterMode(miniClusterMode);
       QueueMetrics.clearQueueMetrics();
       unregisterLeftovers("QueueMetrics,q0=" + YARN11966_QUEUE,
           partitionQueueSourceName);
       localMs.shutdown();
+    }
+  }
+
+  @Test
+  public void testClearQueueMetricsUnregistersCSQueueMetricsSources() {
+    // CSQueueMetrics.forQueue resolves DefaultMetricsSystem.instance()
+    // internally, so this test asserts against the default metrics system.
+    // register() populates allSources even when the system is not started,
+    // and unregisterSource() removes from it, so getSource() is load-bearing
+    // here without start().
+    String csQueueName = "yarn11966cs";
+    String queueSourceName = "QueueMetrics,q0=" + csQueueName;
+    String userSourceName = queueSourceName + ",user=" + USER;
+
+    unregisterLeftovers(queueSourceName, userSourceName);
+
+    MetricsSystem defaultMs = DefaultMetricsSystem.instance();
+
+    try {
+      QueueMetrics.clearQueueMetrics();
+
+      CSQueueMetrics metrics =
+          CSQueueMetrics.forQueue(csQueueName, null, true, conf);
+      metrics.getUserMetrics(USER);
+
+      assertNotNull(defaultMs.getSource(queueSourceName),
+          "CSQueueMetrics queue source should be registered before clearing");
+      assertNotNull(defaultMs.getSource(userSourceName),
+          "CSQueueMetrics user source should be registered before clearing");
+
+      QueueMetrics.clearQueueMetrics();
+
+      assertNull(defaultMs.getSource(queueSourceName),
+          "clearQueueMetrics() must unregister the CSQueueMetrics source");
+      assertNull(defaultMs.getSource(userSourceName),
+          "clearQueueMetrics() must unregister the CSQueueMetrics user source");
+
+      assertDoesNotThrow(() -> {
+        CSQueueMetrics.forQueue(csQueueName, null, true, conf)
+            .getUserMetrics(USER);
+      }, "re-registering CSQueueMetrics after clear must not throw");
+    } finally {
+      QueueMetrics.clearQueueMetrics();
+      unregisterLeftovers(queueSourceName, userSourceName);
     }
   }
 

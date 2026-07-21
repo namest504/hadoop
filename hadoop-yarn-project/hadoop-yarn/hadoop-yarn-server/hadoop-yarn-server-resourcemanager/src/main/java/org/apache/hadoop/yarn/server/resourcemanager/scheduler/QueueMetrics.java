@@ -261,6 +261,8 @@ public class QueueMetrics implements MetricsSource {
    * Unregisters every source this class registered before dropping the cache.
    * Without this the metrics system keeps the old sources and their names, and
    * the next registration of the same name fails with a MetricsException.
+   * Also releases the validation-mode sources tracked in
+   * {@link #UNCACHED_METRICS} - registered but deliberately never cached.
    */
   @Private
   public synchronized static void clearQueueMetrics() {
@@ -268,6 +270,13 @@ public class QueueMetrics implements MetricsSource {
       queueMetrics.unregisterSources();
     }
     QUEUE_METRICS.clear();
+    // Collections.synchronizedList guarantees per-call atomicity only;
+    // iteration must be externally synchronized. Lock order here is class
+    // monitor -> list mutex -> instance monitors, while the add side in
+    // getPartitionQueueMetrics() holds an instance monitor before the list
+    // mutex. No cycle: entries are thread-confined when added (freshly
+    // constructed, not yet published), so no thread can hold an entry's
+    // monitor while another thread drains the list.
     synchronized (UNCACHED_METRICS) {
       for (QueueMetrics queueMetrics : UNCACHED_METRICS) {
         queueMetrics.unregisterSources();
@@ -294,6 +303,10 @@ public class QueueMetrics implements MetricsSource {
    * {@link #clearQueueMetrics()}, and the next registration of the same name
    * after an RM reinitialize fails with a MetricsException.
    *
+   * Relies on {@link MetricsSystem#register} returning the instance it was
+   * handed; a {@code MetricsSystem} that returns a different object (or
+   * null) would leave the recorded name on the wrong instance.
+   *
    * @param ms the metrics system to register with
    * @param sourceName the source name to register under
    * @param description the source description
@@ -314,11 +327,12 @@ public class QueueMetrics implements MetricsSource {
    * Lock ordering: this method is {@code synchronized} on this instance and
    * then calls {@code metricsSystem.unregisterSource}, which takes the
    * {@code MetricsSystemImpl} monitor - instance lock first, then the
-   * metrics-system lock. The publisher thread takes the same two locks in
-   * the opposite order: {@code MetricsSystemImpl.sampleMetrics()} is
-   * {@code synchronized} and calls back into {@code source.getMetrics(...)}.
-   * This is deadlock-free only because {@link #getMetrics} is not
-   * {@code synchronized}; it must stay that way.
+   * metrics-system lock. The publisher thread would take them in the
+   * opposite order if {@code getMetrics} were {@code synchronized}:
+   * {@code MetricsSystemImpl.sampleMetrics()} is {@code synchronized} and
+   * calls {@code source.getMetrics(...)} on this instance. This is
+   * deadlock-free only because {@code QueueMetrics.getMetrics} is not
+   * synchronized, and it must stay that way.
    *
    * {@code users.clear()} below drops this instance's references to its
    * per-user children even though live queues may still hold references to
