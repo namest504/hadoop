@@ -78,12 +78,14 @@ public class PartitionQueueMetrics extends QueueMetrics {
       metrics = new PartitionQueueMetrics(this.metricsSystem, this.queueName,
           null, false, this.conf, this.partition);
       users.put(userName, metrics);
-      metricsSystem.register(
+      String userSourceName =
           pSourceName(partitionJMXStr).append(qSourceName(queueName))
-              .append(",user=").append(userName).toString(),
+              .append(",user=").append(userName).toString();
+      metricsSystem.register(userSourceName,
           "Metrics for user '" + userName + "' in queue '" + queueName + "'",
           ((PartitionQueueMetrics) metrics.tag(PARTITION_INFO, partitionJMXStr)
               .tag(QUEUE_INFO, queueName)).tag(USER_INFO, userName));
+      metrics.setRegisteredSourceName(userSourceName);
     }
     return metrics;
   }

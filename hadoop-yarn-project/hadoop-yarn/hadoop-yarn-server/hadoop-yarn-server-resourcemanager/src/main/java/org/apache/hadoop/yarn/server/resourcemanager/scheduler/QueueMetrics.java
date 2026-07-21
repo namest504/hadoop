@@ -147,6 +147,13 @@ public class QueueMetrics implements MetricsSource {
 
   private final boolean enableUserMetrics;
 
+  /**
+   * Name this instance was registered under in the metrics system, or null if
+   * it was never registered. Tracked so {@link #clearQueueMetrics()} can
+   * release the source instead of leaking it.
+   */
+  private String registeredSourceName;
+
   protected static final MetricsInfo P_RECORD_INFO =
       info("PartitionQueueMetrics", "Metrics for the resource scheduler");
 
@@ -244,10 +251,42 @@ public class QueueMetrics implements MetricsSource {
 
   /**
    * Helper method to clear cache.
+   *
+   * Unregisters every source this class registered before dropping the cache.
+   * Without this the metrics system keeps the old sources and their names, and
+   * the next registration of the same name fails with a MetricsException.
    */
   @Private
   public synchronized static void clearQueueMetrics() {
+    for (QueueMetrics queueMetrics : QUEUE_METRICS.values()) {
+      queueMetrics.unregisterSources();
+    }
     QUEUE_METRICS.clear();
+  }
+
+  /**
+   * Records the metrics system source name used to register this instance.
+   *
+   * @param sourceName the registered source name
+   */
+  void setRegisteredSourceName(String sourceName) {
+    this.registeredSourceName = sourceName;
+  }
+
+  /**
+   * Releases this instance's source and those of its per-user children.
+   */
+  private synchronized void unregisterSources() {
+    if (users != null) {
+      for (QueueMetrics userMetrics : users.values()) {
+        userMetrics.unregisterSources();
+      }
+      users.clear();
+    }
+    if (registeredSourceName != null && metricsSystem != null) {
+      metricsSystem.unregisterSource(registeredSourceName);
+      registeredSourceName = null;
+    }
   }
 
   /**
@@ -275,8 +314,10 @@ public class QueueMetrics implements MetricsSource {
 
       // Register with the MetricsSystems
       if (ms != null) {
-        metrics = ms.register(sourceName(queueName).toString(),
+        String queueSourceName = sourceName(queueName).toString();
+        metrics = ms.register(queueSourceName,
             "Metrics for queue: " + queueName, metrics);
+        metrics.setRegisteredSourceName(queueSourceName);
       }
       getQueueMetrics().put(queueName, metrics);
     }
@@ -293,10 +334,12 @@ public class QueueMetrics implements MetricsSource {
       metrics =
           new QueueMetrics(metricsSystem, queueName, null, false, conf);
       users.put(userName, metrics);
-      metricsSystem.register(
-          sourceName(queueName).append(",user=").append(userName).toString(),
+      String userSourceName =
+          sourceName(queueName).append(",user=").append(userName).toString();
+      metricsSystem.register(userSourceName,
           "Metrics for user '"+ userName +"' in queue '"+ queueName +"'",
           metrics.tag(QUEUE_INFO, queueName).tag(USER_INFO, userName));
+      metrics.setRegisteredSourceName(userSourceName);
     }
     return metrics;
   }
@@ -338,12 +381,14 @@ public class QueueMetrics implements MetricsSource {
       QueueMetrics queueMetrics =
           new PartitionQueueMetrics(metricsSystem, this.queueName, parentQueue,
               this.enableUserMetrics, this.conf, partition);
-      metricsSystem.register(
+      String partitionQueueSourceName =
           pSourceName(partitionJMXStr).append(qSourceName(this.queueName))
-              .toString(),
+              .toString();
+      metricsSystem.register(partitionQueueSourceName,
           "Metrics for queue: " + this.queueName,
           queueMetrics.tag(PARTITION_INFO, partitionJMXStr).tag(QUEUE_INFO,
               this.queueName));
+      queueMetrics.setRegisteredSourceName(partitionQueueSourceName);
       if (!isConfigurationValidationSet(conf)) {
         getQueueMetrics().put(metricName, queueMetrics);
       }
@@ -404,10 +449,12 @@ public class QueueMetrics implements MetricsSource {
 
       // Register with the MetricsSystems
       if (metricsSystem != null) {
-        metricsSystem.register(pSourceName(partitionJMXStr).toString(),
+        String partitionSourceName = pSourceName(partitionJMXStr).toString();
+        metricsSystem.register(partitionSourceName,
             "Metrics for partition: " + partitionJMXStr,
             (PartitionQueueMetrics) metrics.tag(PARTITION_INFO,
                 partitionJMXStr));
+        metrics.setRegisteredSourceName(partitionSourceName);
       }
       getQueueMetrics().put(metricName, metrics);
       registerPartitionMetricsCreation(metricName);
